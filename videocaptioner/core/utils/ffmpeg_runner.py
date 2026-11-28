@@ -8,12 +8,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import shutil
 import subprocess
+import tempfile
 import time
+from pathlib import Path
 
 FFMPEG_PROBE_TIMEOUT = 30
 FFMPEG_ENCODE_TIMEOUT_DEFAULT = 7200
+
+# Single quotes cannot be escaped inside an FFmpeg filter option wrapped in
+# '...'; such paths must be staged to a safe location instead.
+_UNSAFE_FILTER_CHARS = ("'", "\n", "\r")
 
 
 def ffmpeg_encode_timeout() -> int:
@@ -38,6 +46,124 @@ def run_ffmpeg(args, *, probe: bool = False, **kwargs):
             f"ffmpeg timed out after {timeout}s: "
             f"{subprocess.list2cmdline(args)[:300]}"
         ) from e
+
+
+def escape_filter_path(path: str) -> str:
+    """Escape a normal path for ``ass='...'`` / ``fontsdir='...'``.
+
+    Only backslashes and colons are handled. Paths containing a single quote
+    (or newline) cannot be quoted and must be staged with
+    :func:`prepare_filter_file` / :func:`prepare_filter_dir`.
+    """
+    return str(path).replace("\\", "/").replace(":", r"\:")
+
+
+def _needs_staging(path: Path) -> bool:
+    text = str(path)
+    return any(ch in text for ch in _UNSAFE_FILTER_CHARS)
+
+
+def _short_path(path: Path) -> Path:
+    if os.name != "nt":
+        return path
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, len(buffer)):
+            return Path(buffer.value)
+    except Exception:
+        pass
+    return path
+
+
+def _filter_cache_root() -> Path:
+    """Return a writable cache directory whose path has no single quote."""
+    temp_root = Path(tempfile.gettempdir()) / "videocaptioner_filter_cache"
+    candidates: list[Path] = []
+    if os.name == "nt":
+        public = os.environ.get("PUBLIC") or r"C:\Users\Public"
+        candidates.append(Path(public) / "VideoCaptioner" / "filter_cache")
+    candidates.append(temp_root)
+    try:
+        temp_root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    candidates.append(_short_path(temp_root))
+    if os.name == "nt":
+        program_data = os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
+        candidates.append(Path(program_data) / "VideoCaptioner" / "filter_cache")
+
+    seen: set[str] = set()
+    for root in candidates:
+        key = str(root).lower()
+        if key in seen or _needs_staging(root):
+            continue
+        seen.add(key)
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            probe = root / f".write_test_{os.getpid()}"
+            probe.write_text("", encoding="utf-8")
+            probe.unlink()
+            return root
+        except OSError:
+            continue
+    raise RuntimeError(
+        "Cannot find a safe temporary directory for FFmpeg filter paths; "
+        "set PUBLIC or TMP to a path without a single quote"
+    )
+
+
+def _copy_atomic(source: Path, destination: Path) -> None:
+    tmp = destination.with_name(
+        f"{destination.name}.{os.getpid()}.{time.time_ns()}.tmp"
+    )
+    if source.is_dir():
+        shutil.copytree(source, tmp)
+    else:
+        shutil.copy2(source, tmp)
+    if destination.exists():
+        if tmp.is_dir():
+            shutil.rmtree(tmp, ignore_errors=True)
+        else:
+            tmp.unlink(missing_ok=True)
+        return
+    os.replace(tmp, destination)
+
+
+def prepare_filter_file(path: str) -> str:
+    """Return an escaped path safe inside ``ass='...'``.
+
+    FFmpeg cannot escape a single quote inside a quoted filter option, so
+    those paths are copied to an apostrophe-free cache and the copy is used
+    instead. The cache key includes mtime/size, so a re-rendered subtitle
+    gets a fresh copy.
+    """
+    source = Path(path)
+    if not _needs_staging(source):
+        return escape_filter_path(str(source))
+    root = _filter_cache_root()
+    stat = source.stat()
+    key = hashlib.sha1(
+        f"{source.resolve()}|{stat.st_mtime_ns}|{stat.st_size}".encode()
+    ).hexdigest()[:16]
+    destination = root / f"subtitle_{key}{source.suffix or '.ass'}"
+    if not destination.exists():
+        _copy_atomic(source, destination)
+    return escape_filter_path(str(destination))
+
+
+def prepare_filter_dir(path: str) -> str:
+    """Return an escaped directory path safe inside ``fontsdir='...'``."""
+    source = Path(path)
+    if not _needs_staging(source):
+        return escape_filter_path(str(source))
+    root = _filter_cache_root()
+    key = hashlib.sha1(str(source.resolve()).encode()).hexdigest()[:16]
+    destination = root / f"fonts_{key}"
+    if not destination.exists():
+        _copy_atomic(source, destination)
+    return escape_filter_path(str(destination))
 
 
 def check_encode_deadline(process, cmd: list, started: float) -> None:

@@ -18,6 +18,8 @@ from videocaptioner.core.entities import (
 )
 from videocaptioner.core.utils.ffmpeg_runner import (
     check_encode_deadline,
+    prepare_filter_dir,
+    prepare_filter_file,
     run_ffmpeg,
 )
 from videocaptioner.core.utils.logger import setup_logger
@@ -90,20 +92,6 @@ def _scale_ass_style(style_str: str, scale_factor: float) -> str:
         scaled_lines.append(line)
 
     return "\n".join(scaled_lines)
-
-
-def _escape_filter_path(path: str) -> str:
-    """路径用于 ass='...' / fontsdir='...' 滤镜参数。
-
-    反斜杠统一转成正斜杠（ffmpeg 在 Windows 上接受），再转义滤镜语法里
-    特殊的冒号与单引号——用户名带撇号（如 O'Brien）时没有这一步整个
-    滤镜串解析失败，而所有编码器回退尝试共用同一个坏滤镜串，硬字幕
-    合成会全链失败。
-    """
-    p = path.replace("\\", "/")
-    p = p.replace(":", r"\:")
-    p = p.replace("'", r"\'")
-    return p
 
 
 def render_ass_preview(
@@ -218,10 +206,10 @@ def render_ass_preview(
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
         # 处理 ASS 文件路径（Windows 兼容）
-        ass_file_escaped = _escape_filter_path(processed_ass)
+        ass_file_escaped = prepare_filter_file(processed_ass)
 
         # 添加内置字体目录支持
-        fonts_dir_escaped = _escape_filter_path(str(FONTS_PATH))
+        fonts_dir_escaped = prepare_filter_dir(str(FONTS_PATH))
 
         cmd = [
             "ffmpeg",
@@ -338,7 +326,7 @@ def render_ass_video(
         processed_subtitle = auto_wrap_ass_file(temp_ass_path)
 
         # 转义字幕路径
-        subtitle_path_escaped = _escape_filter_path(processed_subtitle)
+        subtitle_path_escaped = prepare_filter_file(processed_subtitle)
 
         # 解析编码格式与编码器（支持 QSV / SVT-AV1 / 软件编码器，自动回退）
         resolved = resolve_video_encoder(
@@ -352,7 +340,7 @@ def render_ass_video(
             logger.warning(resolved.fallback_reason)
 
         # 添加内置字体目录支持
-        fonts_dir_escaped = _escape_filter_path(str(FONTS_PATH))
+        fonts_dir_escaped = prepare_filter_dir(str(FONTS_PATH))
 
         # 统一使用 ass 滤镜
         vf = f"ass='{subtitle_path_escaped}':fontsdir='{fonts_dir_escaped}'"

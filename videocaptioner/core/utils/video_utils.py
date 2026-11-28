@@ -25,7 +25,7 @@ from ..utils.video_encoder import (
     build_video_encode_args,
     resolve_video_encoder,
 )
-from .ffmpeg_runner import check_encode_deadline, run_ffmpeg
+from .ffmpeg_runner import check_encode_deadline, prepare_filter_file, run_ffmpeg
 
 if TYPE_CHECKING:
     from videocaptioner.core.asr.asr_data import ASRData
@@ -269,9 +269,7 @@ def add_subtitles(
                 raise
         else:
             # 使用硬字幕
-            subtitle_path_escaped = (
-                Path(processed_subtitle).as_posix().replace(":", r"\:")
-            )
+            subtitle_path_escaped = prepare_filter_file(processed_subtitle)
 
             # Use ass= filter for ASS subtitle files, subtitles= for SRT/others
             if Path(subtitle_file).suffix.lower() == ".ass":
