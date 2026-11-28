@@ -20,12 +20,12 @@ from ..subtitle.ass_renderer import render_ass_video
 from ..subtitle.ass_utils import auto_wrap_ass_file
 from ..subtitle.rounded_renderer import render_rounded_video
 from ..utils.logger import setup_logger
-from .ffmpeg_runner import check_encode_deadline, run_ffmpeg
 from ..utils.video_encoder import (
     build_audio_encode_args,
     build_video_encode_args,
     resolve_video_encoder,
 )
+from .ffmpeg_runner import check_encode_deadline, run_ffmpeg
 
 if TYPE_CHECKING:
     from videocaptioner.core.asr.asr_data import ASRData
